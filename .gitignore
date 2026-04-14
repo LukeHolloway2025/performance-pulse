@@ -22,3 +22,9 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Secrets
+api/twilio-config.php
+.env
+.env.*
+!.env.example

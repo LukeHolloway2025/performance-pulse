@@ -14,6 +14,7 @@ interface Manager {
   yesterdays_status: string;
   todays_status: string;
   message_sent: number | string | boolean;
+  unsubscribed: number | string | boolean;
 }
 
 const STORES = [
@@ -47,6 +48,9 @@ function App() {  const { userProfile, isLoading: authLoading } = useAuth();
     first_name: '', last_name: '', phone_number: '', store: STORES[0], role: ROLES[0]
   });
 
+  // Texts don't go out days 1–9 of each month
+  const isStartOfMonth = new Date().getDate() <= 9;
+
   // Role Checks
   const isAdmin = userProfile?.roles?.some((role: string) => role.toLowerCase() === 'administrator');
   const isSuperUser = userProfile?.roles?.some((role: string) => 
@@ -56,15 +60,19 @@ function App() {  const { userProfile, isLoading: authLoading } = useAuth();
   useEffect(() => {
     if (!userProfile) return;
 
-    fetch('https://rohrmanacademy.com/wp-json/finance/v1/managers')
-      .then((res) => res.json())
-      .then((data: Manager[]) => {
-        setManagers(Array.isArray(data) ? data : []);
-        setLoading(false);
-      })
-      .catch((err) => {
-        console.error("Fetch error:", err);
-        setLoading(false);
+    // Sync unsubscribe status from Twilio, then fetch managers
+    fetch('https://rohrmanacademy.com/wp-json/finance/v1/sync-unsubscribers')
+      .finally(() => {
+        fetch('https://rohrmanacademy.com/wp-json/finance/v1/managers')
+          .then((res) => res.json())
+          .then((data: Manager[]) => {
+            setManagers(Array.isArray(data) ? data : []);
+            setLoading(false);
+          })
+          .catch((err) => {
+            console.error("Fetch error:", err);
+            setLoading(false);
+          });
       });
   }, [userProfile]);
 
@@ -82,8 +90,8 @@ function App() {  const { userProfile, isLoading: authLoading } = useAuth();
     .then(res => res.json())
     .then(data => {
       if (data.success) {
-        setManagers([...managers, { 
-          ...payload, id: data.id, message: '', yesterdays_status: '—', todays_status: '—', message_sent: 0 
+        setManagers([...managers, {
+          ...payload, id: data.id, message: '', yesterdays_status: '—', todays_status: '—', message_sent: 0, unsubscribed: 0
         }]);
         setNewManager({ first_name: '', last_name: '', phone_number: '', store: STORES[0], role: ROLES[0] });
       }
@@ -126,7 +134,8 @@ function App() {  const { userProfile, isLoading: authLoading } = useAuth();
     if (filterStore !== 'All' && m.store !== filterStore) return false;
     if (filterRole !== 'All' && m.role !== filterRole) return false;
     if (filterSent === 'Sent' && Number(m.message_sent) !== 1) return false;
-    if (filterSent === 'Unsent' && Number(m.message_sent) === 1) return false;
+    if (filterSent === 'Unsent' && (Number(m.message_sent) === 1 || Number(m.unsubscribed) === 1)) return false;
+    if (filterSent === 'Unsubscribed' && Number(m.unsubscribed) !== 1) return false;
     return true;
   });
 
@@ -277,6 +286,7 @@ function App() {  const { userProfile, isLoading: authLoading } = useAuth();
               <option value="All">All Sent Statuses</option>
               <option value="Sent">Sent Only</option>
               <option value="Unsent">Unsent Only</option>
+              <option value="Unsubscribed">Unsubscribed</option>
             </select>
           </div>
           
@@ -351,19 +361,33 @@ function App() {  const { userProfile, isLoading: authLoading } = useAuth();
                         </td>
                         <td className="p-5 whitespace-nowrap text-left">
                           <div className="relative inline-flex flex-col items-center justify-center group hover:z-50 ml-2">
-                            <div 
+                            <div
                               onClick={() => {
-                                if (Number(m.message_sent) === 1) {
+                                if (Number(m.unsubscribed) === 1) {
+                                  setSelectedMessage("Unsubscribed");
+                                } else if (isStartOfMonth) {
+                                  setSelectedMessage("Texts resume on the 10th of the month.");
+                                } else if (Number(m.message_sent) === 1) {
                                   setSelectedMessage(m.message || "No message sent.");
                                 } else {
                                   setSelectedMessage("No message sent today.");
                                 }
                               }}
                               className={`w-24 h-10 rounded-xl flex items-center justify-center border-2 transition-all active:scale-95 cursor-pointer ${
-                                Number(m.message_sent) === 1 ? 'bg-cyan-500 border-cyan-500 text-white shadow-md shadow-cyan-200' : 'bg-white border-gray-300'
+                                Number(m.unsubscribed) === 1
+                                  ? 'bg-orange-500 border-orange-500 text-white shadow-md shadow-orange-200'
+                                  : isStartOfMonth
+                                    ? 'bg-gray-400 border-gray-400 text-white shadow-md shadow-gray-200'
+                                    : Number(m.message_sent) === 1
+                                      ? 'bg-cyan-500 border-cyan-500 text-white shadow-md shadow-cyan-200'
+                                      : 'bg-white border-gray-300'
                               }`}
                             >
-                              {Number(m.message_sent) === 1 ? (
+                              {Number(m.unsubscribed) === 1 ? (
+                                <span className="text-[10px] text-white font-bold uppercase tracking-tighter px-1">Unsubscribed</span>
+                              ) : isStartOfMonth ? (
+                                <span className="text-[10px] text-white font-bold uppercase tracking-tighter px-1">Paused</span>
+                              ) : Number(m.message_sent) === 1 ? (
                                 <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
                                 </svg>
@@ -372,7 +396,11 @@ function App() {  const { userProfile, isLoading: authLoading } = useAuth();
                               )}
                             </div>
                             <div className="absolute right-full top-1/2 -translate-y-1/2 mr-3 w-max max-w-xs bg-gray-900 text-white text-xs px-4 py-3 rounded-xl shadow-2xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-[100] pointer-events-none whitespace-pre-wrap border border-gray-700 text-left">
-                              {Number(m.message_sent) === 1 && m.message ? m.message : 'No message sent today.'}
+                              {Number(m.unsubscribed) === 1
+                                ? 'Unsubscribed'
+                                : isStartOfMonth ? 'Texts resume on the 10th of the month.'
+                                : Number(m.message_sent) === 1 && m.message ? m.message
+                                : 'No message sent today.'}
                               <div className="absolute left-full top-1/2 -translate-y-1/2 border-[6px] border-transparent border-l-gray-900"></div>
                             </div>
                           </div>
@@ -409,19 +437,33 @@ function App() {  const { userProfile, isLoading: authLoading } = useAuth();
                       </div>
                       
                       <div className="relative group">
-                        <div 
+                        <div
                           onClick={() => {
-                            if (Number(m.message_sent) === 1) {
+                            if (Number(m.unsubscribed) === 1) {
+                              setSelectedMessage("Unsubscribed");
+                            } else if (isStartOfMonth) {
+                              setSelectedMessage("Texts resume on the 10th of the month.");
+                            } else if (Number(m.message_sent) === 1) {
                               setSelectedMessage(m.message || "No message sent.");
                             } else {
                               setSelectedMessage("No message sent today.");
                             }
                           }}
                           className={`w-24 h-10 rounded-xl flex items-center justify-center border-2 transition-all active:scale-95 cursor-pointer ${
-                            Number(m.message_sent) === 1 ? 'bg-cyan-500 border-cyan-500 text-white shadow-md shadow-cyan-200' : 'bg-white border-gray-300'
+                            Number(m.unsubscribed) === 1
+                              ? 'bg-orange-500 border-orange-500 text-white shadow-md shadow-orange-200'
+                              : isStartOfMonth
+                                ? 'bg-gray-400 border-gray-400 text-white shadow-md shadow-gray-200'
+                                : Number(m.message_sent) === 1
+                                  ? 'bg-cyan-500 border-cyan-500 text-white shadow-md shadow-cyan-200'
+                                  : 'bg-white border-gray-300'
                           }`}
                         >
-                          {Number(m.message_sent) === 1 ? (
+                          {Number(m.unsubscribed) === 1 ? (
+                            <span className="text-[10px] text-white font-bold uppercase tracking-tighter px-1">Unsubscribed</span>
+                          ) : isStartOfMonth ? (
+                            <span className="text-[10px] text-white font-bold uppercase tracking-tighter px-1">Paused</span>
+                          ) : Number(m.message_sent) === 1 ? (
                             <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
                             </svg>
@@ -429,9 +471,12 @@ function App() {  const { userProfile, isLoading: authLoading } = useAuth();
                             <span className="text-[10px] text-gray-400 font-bold">No Text Sent</span>
                           )}
                         </div>
-                        {/* Desktop-only tooltip (hidden on small screens if you want, but good for larger mobile/tablets) */}
                         <div className="absolute right-0 top-full mt-3 w-64 bg-gray-900 text-white text-xs px-4 py-3 rounded-xl shadow-2xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-[100] pointer-events-none whitespace-pre-wrap border border-gray-700 text-left hidden lg:block">
-                          {Number(m.message_sent) === 1 && m.message ? m.message : 'No message sent today.'}
+                          {Number(m.unsubscribed) === 1
+                            ? 'Unsubscribed'
+                            : isStartOfMonth ? 'Texts resume on the 10th of the month.'
+                            : Number(m.message_sent) === 1 && m.message ? m.message
+                            : 'No message sent today.'}
                           <div className="absolute right-4 bottom-full border-[6px] border-transparent border-b-gray-900"></div>
                         </div>
                       </div>
@@ -484,7 +529,9 @@ function App() {  const { userProfile, isLoading: authLoading } = useAuth();
             onClick={e => e.stopPropagation()}
           >
             <div className="flex justify-between items-center mb-6">
-              <h3 className="text-xl font-bold text-gray-800">Message Sent</h3>
+              <h3 className="text-xl font-bold text-gray-800">
+                {selectedMessage === 'Unsubscribed' ? 'Unsubscribed' : 'Message Sent'}
+              </h3>
               <button 
                 onClick={() => setSelectedMessage(null)}
                 className="text-gray-400 hover:text-gray-600 p-2"
