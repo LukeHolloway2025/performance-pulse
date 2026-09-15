@@ -1,6 +1,8 @@
 import axios from "axios";
+import { API_ROOT } from "./apiConfig";
 
-const WP_API_URL = "https://rohrmanacademy.com";
+// Relative, so requests stay same-origin — see apiConfig.ts.
+const WP_API_URL = API_ROOT;
 
 const authService = {
   //@ts-ignore
