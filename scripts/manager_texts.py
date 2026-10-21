@@ -1,4 +1,5 @@
 import os
+import sys
 import json
 import ftplib
 import io
@@ -71,6 +72,25 @@ TWILIO_FROM = os.environ.get("TWILIO_FROM_NUMBER")
 # once with SKIP_TEXTS=1 to refresh the stored baseline silently, then run
 # normally from the next day on.
 SKIP_TEXTS = os.environ.get("SKIP_TEXTS", "").strip().lower() in ("1", "true", "yes")
+
+# What a run does is decided by the Indiana clock when it starts, not by which
+# cron line GitHub finally got around to firing. The workflow used to label the
+# 6 AM lines STATUS_REFRESH and trust a separate morning line to text — but
+# GitHub starts schedules hours late and sometimes never (Saturday Oct 18, 2026
+# the texting line simply did not run): the delayed "6 AM" refresh landed after
+# the send time, recorded the day's status changes silently, and the texts for
+# them were lost for good.
+#
+# Now every scheduled run is the same job. A run starting before the send time
+# below (9:30 AM, Indiana wall clock year-round) only refreshes the dashboard
+# statuses. The first run to start at or after it, Monday to Saturday, sends
+# the texts and stamps today's stored rows "Texted"; every later run sees the
+# stamp and exits. The comparison baseline is the last STAMPED day, so a
+# refresh can never swallow a change — if GitHub drops every texting chance
+# one day, the next day's texting run still compares against the last day that
+# was actually texted and catches up.
+TEXT_SEND_HOUR, TEXT_SEND_MINUTE = 9, 30
+
 API_BASE = "https://rohrmanacademy.com/wp-json/finance/v1"
 
 def normalize_status(raw):
@@ -185,6 +205,31 @@ def connect_ftp_robustly():
         except Exception as e:
             if attempt < 2: time.sleep(10)
             else: raise e
+
+def read_stored_report():
+    """The stored report: a list of rows, [] when the file does not exist yet,
+    or None when it could not be read (connection trouble).
+
+    The distinction matters. A missing file is a fresh start and the run should
+    proceed and seed it. A read failure is not: a refresh skips its work (a
+    stale status column is the lesser harm), and a texting run aborts so a
+    retry cron gets another go — texting against an unknown baseline would
+    either text nobody or text the whole roster.
+    """
+    try:
+        ftp = connect_ftp_robustly()
+        ftp.cwd(TARGET_DIR)
+        r = io.BytesIO()
+        try:
+            ftp.retrbinary(f"RETR {TARGET_FILENAME}", r.write)
+        except ftplib.error_perm:
+            ftp.quit()
+            return []
+        ftp.quit()
+        return json.loads(r.getvalue().decode('utf-8'))
+    except Exception as e:
+        print(f"⚠️  Could not read the stored report: {e}")
+        return None
 
 def get_date_object(date_str):
     for fmt in ["%b %d, %Y", "%m/%d/%Y", "%Y-%m-%d", "%d-%b-%y", "%B %d, %Y"]:
@@ -488,7 +533,55 @@ def main():
     #    up on the 10th.
     sync_roster_from_academy()
 
-    if today.day <= 9: return
+    today_str = today.strftime("%b %d, %Y")
+
+    # Read the stored report once, up front: it decides what kind of run this
+    # is and later serves as the comparison baseline. Only this job ever writes
+    # the file, so the early read stays good for the whole run.
+    stored = read_stored_report()
+    today_rows = [d for d in (stored or []) if d.get("Date") == today_str]
+    today_texted = any(d.get("Texted") for d in today_rows)
+
+    # Clock-based role (see TEXT_SEND_HOUR above). Whichever cron line this is,
+    # the first run at or after the send time on a Monday–Saturday texts; a run
+    # before that, on a Sunday, or after today's texts went out only refreshes.
+    # A manual SKIP_TEXTS dispatch always takes the texting path: it is a
+    # deliberate seed and must advance the baseline without sending.
+    past_send_time = (today.hour, today.minute) >= (TEXT_SEND_HOUR, TEXT_SEND_MINUTE)
+    text_day = today.weekday() <= 5  # Monday–Saturday; Sunday only refreshes
+    sending_run = SKIP_TEXTS or (past_send_time and text_day and not today_texted)
+
+    if sending_run:
+        if stored is None:
+            print(f"❌ {today:%H:%M} Indiana — texting run, but the stored report is unreadable. "
+                  f"Aborting untouched so a retry run can take it.")
+            sys.exit(1)
+        print(f"ℹ️  {today:%H:%M} Indiana — {'seed run (SKIP_TEXTS)' if SKIP_TEXTS else 'texting run'}.")
+    else:
+        # The refresh does its work once a day. The first run to store today
+        # wins; any later refresh — including one GitHub delayed past the
+        # texting run — finds today already written and exits before it can
+        # reset anybody's Sent checkbox.
+        if stored is None:
+            print(f"⏭️  {today:%H:%M} Indiana — skipping the refresh; the texting run will write the statuses.")
+            return
+        if today_rows:
+            print(f"⏭️  {today:%H:%M} Indiana — {today_str} is already stored, nothing to refresh.")
+            return
+        print(f"ℹ️  {today:%H:%M} Indiana — first run of {today_str}, refreshing the statuses; "
+              f"texts go out with the first run after {TEXT_SEND_HOUR}:{TEXT_SEND_MINUTE:02d}.")
+
+    # Nobody is texted over the first nine days of a month: month-to-date
+    # numbers are still too thin for a tier to mean anything, so a change
+    # reads as the calendar turning over rather than as performance.
+    #
+    # That pause used to be a bare return, which took the status write down
+    # with it and left the dashboard frozen for the first nine days of every
+    # month. It only ever needed to hold the texts, so it now does just that
+    # and the statuses keep refreshing underneath it.
+    early_month = today.day <= 9
+    if early_month:
+        print("ℹ️  Day 1-9: refreshing the statuses, holding texts until the 10th.")
 
     # 2. Reset all 'Sent' checkboxes to unchecked for the new day
     try:
@@ -497,7 +590,6 @@ def main():
     except Exception as e:
         print(f"Failed to reset checkboxes: {e}")
 
-    today_str = today.strftime("%b %d, %Y")
     today_data = fetch_manager_month(today, today_str)
 
     if not today_data:
@@ -514,15 +606,20 @@ def main():
         ftp = connect_ftp_robustly()
         ftp.cwd(TARGET_DIR)
 
-        existing_data = []
-        try:
-            r = io.BytesIO()
-            ftp.retrbinary(f"RETR {TARGET_FILENAME}", r.write)
-            existing_data = json.loads(r.getvalue().decode('utf-8'))
-        except Exception:
-            pass
+        existing_data = stored or []
 
+        # The baseline is the last day whose changes actually went out (its
+        # rows carry the Texted stamp) — not simply the last stored day. A
+        # refresh writes today's rows without the stamp, so however late GitHub
+        # starts it, it cannot quietly become the baseline and swallow the
+        # texts for the day's changes. Files from before the stamp existed
+        # have no stamped days; fall back to the newest stored day, which is
+        # exactly what this script compared against before.
         existing_dates = list(set([d.get("Date") for d in existing_data if d.get("Date") and d.get("Date") != today_str]))
+        texted_dates = list(set([d.get("Date") for d in existing_data
+                                 if d.get("Date") and d.get("Date") != today_str and d.get("Texted")]))
+        if texted_dates:
+            existing_dates = texted_dates
 
         filtered_data = []
         # True when the day we are comparing against belongs to an earlier
@@ -557,7 +654,7 @@ def main():
 
         # Either way the comparison would be measuring something other than a
         # manager's performance, so today is a seed and nobody hears about it.
-        hold_texts = month_rollover or source_changeover
+        hold_texts = month_rollover or source_changeover or early_month
 
         final_data = filtered_data + today_data
 
@@ -623,14 +720,20 @@ def main():
                     pass
 
             if hold_texts and len(history) > 1 and curr_status != prev_status:
-                reason = "month rollover" if month_rollover else "source changeover"
+                reason = ("month rollover" if month_rollover else
+                          "source changeover" if source_changeover else
+                          "first nine days of the month")
                 print(f"⏭️  [{reason}] not texting {name} ({prev_status} -> {curr_status})")
 
             if (has_left or unsubscribed) and len(history) > 1 and curr_status != prev_status:
                 reason = "no longer with the company" if has_left else "unsubscribed"
                 print(f"🔕 not texting {name} — {reason} ({prev_status} -> {curr_status})")
 
-            if (not hold_texts and not has_left and not unsubscribed
+            if (not sending_run and not hold_texts and not has_left and not unsubscribed
+                    and len(history) > 1 and curr_status != prev_status):
+                print(f"📋 pending: {name} ({prev_status} -> {curr_status}) — the texting run will send it")
+
+            if (sending_run and not hold_texts and not has_left and not unsubscribed
                     and len(history) > 1 and curr_status != prev_status
                     and phone and twilio_client):
                 first_name = name.split()[0].title()
@@ -700,6 +803,17 @@ def main():
                   f"status is left as it stands:")
             for m in sorted(no_report, key=lambda x: (x.get('store') or '', x.get('last_name') or '')):
                 print(f"   - {m.get('first_name')} {m.get('last_name')} — {m.get('store') or 'no store'}")
+
+        # A texting run stamps today's rows: texts for today's changes have
+        # been sent, or deliberately held (first nine days, month rollover,
+        # source changeover, a manual seed) — either way today is now the
+        # baseline the next texting run compares against. A refresh leaves the
+        # stamp off, so a texting run GitHub drops entirely cannot lose a
+        # change: the next texting run still compares against the last day
+        # that was really texted and catches up.
+        if sending_run:
+            for item in today_data:
+                item["Texted"] = 1
 
         for item in final_data:
             item.pop('_date_obj', None)
