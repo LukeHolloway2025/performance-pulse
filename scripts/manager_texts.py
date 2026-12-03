@@ -522,6 +522,38 @@ def sync_roster_from_academy():
             print(f"   - {person.get('name')} — {person.get('store')} (now {now})")
 
 
+# Who a finance manager is told to call when their tier slips: always the
+# regional contact for their store. Fort Wayne is Nesta,
+# Chicago / the northwest region is Michael, Lafayette is Chance. Indy and any
+# store the lookup does not recognize go to Chance.
+REGION_CONTACTS = {
+    "fort_wayne": "Nesta",
+    "chicago": "Michael",
+    "lafayette": "Chance",
+}
+FALLBACK_REGION = "lafayette"
+
+
+def region_for_store(store):
+    name = str(store or "").strip().lower()
+    if not name:
+        return None
+    name = name.replace("ft. wayne", "fort wayne").replace("ft wayne", "fort wayne")
+    if "fort wayne" in name or re.match(r"^fw\b", name):
+        return "fort_wayne"
+    if "lafayette" in name or name.startswith("laf."):
+        return "lafayette"
+    if any(k in name for k in ("arlington", "gurnee", "kenosha", "schaumburg", "schaumbburg", "oakbrook", "oak brook")):
+        return "chicago"
+    return None
+
+
+def support_contacts(*stores):
+    """The regional contact for the first store that maps to a region."""
+    region = next((r for r in map(region_for_store, stores) if r), FALLBACK_REGION)
+    return REGION_CONTACTS[region]
+
+
 def main():
     # ---> FORCE TIMEZONE TO INDIANA <---
     tz = ZoneInfo("America/Indiana/Indianapolis")
@@ -739,25 +771,26 @@ def main():
                 first_name = name.split()[0].title()
                 p_stat = prev_status.upper()
                 c_stat = curr_status.upper()
+                contacts = support_contacts(latest.get('Store'), db_manager.get('store'))
 
                 if p_stat == 'MENTOR' and c_stat == 'HITTER':
                     msg_body = f"Good morning {first_name},\n\nWe wanted to let you know that your status has moved from MENTOR to HITTER.\n\nNesta"
                 elif p_stat == 'HITTER' and c_stat == 'BUILDER':
-                    msg_body = f"Good morning {first_name},\n\nWe wanted to notify you that you have moved from HITTER to BUILDER. There is still time to improve this month. Please reach out to JT, Chance or myself. We would love to help you get back to HITTER.\n\nNesta"
+                    msg_body = f"Good morning {first_name},\n\nWe wanted to notify you that you have moved from HITTER to BUILDER. There is still time to improve this month. Please reach out to {contacts}. We would love to help you get back to HITTER.\n\nNesta"
                 elif p_stat == 'BUILDER' and c_stat == 'UNDERPERFORMER':
-                    msg_body = f"Good morning {first_name},\n\nWe wanted to notify you that your status has moved from BUILDER to UNDERPERFORMER. There is still time to improve your numbers this month. Please reach out to JT, Chance, or myself for any support you need. We are here to help.\n\nNesta"
+                    msg_body = f"Good morning {first_name},\n\nWe wanted to notify you that your status has moved from BUILDER to UNDERPERFORMER. There is still time to improve your numbers this month. Please reach out to {contacts} for any support you need. We are here to help.\n\nNesta"
                 elif p_stat == 'MENTOR' and c_stat == 'BUILDER':
-                    msg_body = f"Good morning {first_name},\n\nWe wanted to notify you that your status has moved from MENTOR to BUILDER. There is still time to recover this month. Please reach out to JT, Chance, or myself so we can help you get back on track.\n\nNesta"
+                    msg_body = f"Good morning {first_name},\n\nWe wanted to notify you that your status has moved from MENTOR to BUILDER. There is still time to recover this month. Please reach out to {contacts} so we can help you get back on track.\n\nNesta"
                 elif p_stat == 'MENTOR' and c_stat == 'UNDERPERFORMER':
-                    msg_body = f"Good morning {first_name},\n\nWe wanted to notify you that your status has moved from MENTOR to UNDERPERFORMER. Please reach out to JT, Chance, or myself so we can discuss how to support you in improving these numbers.\n\nNesta"
+                    msg_body = f"Good morning {first_name},\n\nWe wanted to notify you that your status has moved from MENTOR to UNDERPERFORMER. Please reach out to {contacts} so we can discuss how to support you in improving these numbers.\n\nNesta"
                 elif p_stat == 'HITTER' and c_stat == 'UNDERPERFORMER':
-                    msg_body = f"Good morning {first_name},\n\nWe wanted to notify you that your status has moved from HITTER to UNDERPERFORMER. There is still time to improve this month. Please reach out to JT, Chance, or myself for any support you need.\n\nNesta"
+                    msg_body = f"Good morning {first_name},\n\nWe wanted to notify you that your status has moved from HITTER to UNDERPERFORMER. There is still time to improve this month. Please reach out to {contacts} for any support you need.\n\nNesta"
                 elif p_stat == 'BUILDER' and c_stat == 'HITTER':
                     msg_body = f"Good morning {first_name},\n\nCongratulations on the improvement. You have moved from BUILDER to HITTER. Keep up the good work and let's finish the month strong.\n\nNesta"
                 elif p_stat == 'HITTER' and c_stat == 'MENTOR':
                     msg_body = f"Good morning {first_name},\n\nCongratulations on reaching MENTOR status. Thank you for setting a high standard. Keep up the excellent performance.\n\nNesta"
                 elif p_stat == 'UNDERPERFORMER' and c_stat == 'BUILDER':
-                    msg_body = f"Good morning {first_name},\n\nWe wanted to share that you have moved from UNDERPERFORMER to BUILDER. This is a solid improvement. Please let us know if you need any support from JT, Chance, or myself to reach the next tier.\n\nNesta"
+                    msg_body = f"Good morning {first_name},\n\nWe wanted to share that you have moved from UNDERPERFORMER to BUILDER. This is a solid improvement. Please reach out to {contacts} if you need any support reaching the next tier.\n\nNesta"
                 elif p_stat == 'UNDERPERFORMER' and c_stat == 'HITTER':
                     msg_body = f"Good morning {first_name},\n\nWe wanted to notify you of a big improvement in your performance. You have moved directly from UNDERPERFORMER to HITTER. Excellent work, please keep this momentum going.\n\nNesta"
                 elif p_stat == 'UNDERPERFORMER' and c_stat == 'MENTOR':
