@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { useAuth } from "./authContext";
+import { FORGOT_PASSWORD_URL } from "./apiConfig";
 import { motion, AnimatePresence } from "framer-motion";
 import { Mail, Lock, Eye, EyeOff, ArrowLeft } from "lucide-react";
 
@@ -136,7 +137,7 @@ export const Login = () => {
                     <input type="checkbox" className="mr-2 rounded border-gray-300 text-cyan-500 focus:ring-cyan-400 w-4 h-4 cursor-pointer" />
                     Remember me
                   </label>
-                  <a href="https://www.rohrmanacademy.com/reset-password/" target="_blank" rel="noopener noreferrer" className="text-cyan-600 hover:text-cyan-700 hover:underline transition-colors">
+                  <a href={FORGOT_PASSWORD_URL} target="_blank" rel="noopener noreferrer" className="text-cyan-600 hover:text-cyan-700 hover:underline transition-colors">
                     Forgot Password?
                   </a>
                 </div>

@@ -32,3 +32,15 @@ export const SNOWFLAKE_API_BASE = (
 ).replace(/\/$/, '');
 
 export const SNOWFLAKE_API_KEY = import.meta.env.VITE_SNOWFLAKE_API_KEY ?? '';
+
+// The new Rohrman Academy. It issues a token of the same shape as WordPress's,
+// with itself as the issuer (`iss`), which is how the two kinds are told
+// apart. People who exist only there sign in with it (see README).
+// Cross-origin: the Academy allows this site's origin.
+export const ACADEMY_URL = (
+  import.meta.env.VITE_ACADEMY_URL || 'https://app.rohrmanacademy.com'
+).replace(/\/+$/, '');
+
+export const ACADEMY_ISSUER = import.meta.env.VITE_ACADEMY_ISSUER || 'https://app.rohrmanacademy.com';
+
+export const FORGOT_PASSWORD_URL = `${ACADEMY_URL}/forgot`;
