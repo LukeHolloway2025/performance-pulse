@@ -61,7 +61,7 @@ export const Login = () => {
 
       {/* Back Button */}
       <a
-        href="https://www.rohrmanacademy.com/"
+        href="https://app.rohrmanacademy.com/"
         className="absolute top-6 left-6 flex items-center gap-2 transition-colors font-medium"
         style={{ color: "white" }}
       >
